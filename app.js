@@ -237,12 +237,12 @@ function toStateKey(state) {
 
 function optimizeMaterials(need, materials) {
   const statCount = STATS.length;
-  const normalizedMaterials = materials.map(([name, bonus]) => {
+  const normalizedMaterials = materials.map(([name, bonus, levelCost]) => {
     const bonusVector = new Array(statCount);
     for (let i = 0; i < statCount; i += 1) {
       bonusVector[i] = bonus[STATS[i]] || 0;
     }
-    return { name, bonusVector };
+    return { name, bonusVector, levelCost };
   });
 
   let startIsZero = true;
@@ -259,16 +259,24 @@ function optimizeMaterials(need, materials) {
 
   const startState = need.slice();
   const startKey = toStateKey(startState);
-  const visited = new Set([startKey]);
+  // Breadth-first depth minimizes item count; equal-depth states keep the lowest level cost.
+  const depthByState = new Map([[startKey, 0]]);
+  const levelCostByState = new Map([[startKey, 0]]);
   const parent = new Map();
   const queue = [startState];
   let head = 0;
   let solvedKey = null;
+  let solvedDepth = INF;
 
   while (head < queue.length) {
     const state = queue[head];
     head += 1;
     const stateKey = toStateKey(state);
+    const depth = depthByState.get(stateKey);
+
+    if (depth >= solvedDepth) {
+      break;
+    }
 
     for (const material of normalizedMaterials) {
       let changed = false;
@@ -292,23 +300,26 @@ function optimizeMaterials(need, materials) {
       }
 
       const nextKey = toStateKey(nextState);
-      if (visited.has(nextKey)) {
+      const nextDepth = depth + 1;
+      const nextLevelCost = levelCostByState.get(stateKey) + material.levelCost;
+      const previousDepth = depthByState.get(nextKey);
+
+      if (previousDepth !== undefined && previousDepth !== nextDepth) {
         continue;
       }
 
-      visited.add(nextKey);
-      parent.set(nextKey, { prevKey: stateKey, material: material.name });
+      if (previousDepth === undefined || nextLevelCost < levelCostByState.get(nextKey)) {
+        depthByState.set(nextKey, nextDepth);
+        levelCostByState.set(nextKey, nextLevelCost);
+        parent.set(nextKey, { prevKey: stateKey, material: material.name });
 
-      if (allZero) {
-        solvedKey = nextKey;
-        break;
+        if (allZero) {
+          solvedKey = nextKey;
+          solvedDepth = nextDepth;
+        } else if (previousDepth === undefined) {
+          queue.push(nextState);
+        }
       }
-
-      queue.push(nextState);
-    }
-
-    if (solvedKey !== null) {
-      break;
     }
   }
 
@@ -345,13 +356,15 @@ function getHighestStat(ist) {
   return { highestStat, highestStatName };
 }
 
-function getMaterialsForLevel(highestStat) {
-  for (const entry of MATERIALS_BY_LEVEL) {
-    if (highestStat <= entry.max) {
-      return entry.materials;
-    }
+function getMaterialsThroughLevel(level) {
+  const lastTierIndex = MATERIALS_BY_LEVEL.findIndex((entry) => level <= entry.max);
+  if (lastTierIndex === -1) {
+    return null;
   }
-  return null;
+
+  return MATERIALS_BY_LEVEL
+    .slice(0, lastTierIndex + 1)
+    .flatMap((entry) => entry.materials.map(([name, bonus]) => [name, bonus, entry.max]));
 }
 
 function calculateMountPlan(ist, soll, maxLevel = null) {
@@ -363,7 +376,7 @@ function calculateMountPlan(ist, soll, maxLevel = null) {
   const { highestStat, highestStatName } = getHighestStat(ist);
   const need = buildNeed(ist, soll);
   const materialsLevel = Number.isFinite(maxLevel) ? maxLevel : highestStat;
-  const materials = getMaterialsForLevel(materialsLevel);
+  const materials = getMaterialsThroughLevel(materialsLevel);
 
   if (materials === null) {
     return {
